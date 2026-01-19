@@ -124,8 +124,8 @@ mkdir build && cd build
 # Configure
 cmake .. -DCMAKE_BUILD_TYPE=Release
 
-# Build
-cmake --build . -j$(nproc)
+# Build (uses all available CPU cores)
+cmake --build . -j
 
 # Run tests
 ctest --output-on-failure

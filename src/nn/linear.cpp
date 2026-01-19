@@ -17,13 +17,11 @@ Linear::Linear(int64_t in_features, int64_t out_features, bool bias)
     float std = std::sqrt(2.0f / static_cast<float>(in_features));
 
     // Weight: [out_features, in_features]
-    weight_ = Tensor::randn({out_features, in_features}) * std;
-    register_parameter("weight", weight_);
+    weight_ = register_parameter("weight", Tensor::randn({out_features, in_features}) * std);
 
     // Bias: [out_features]
     if (use_bias_) {
-        bias_ = Tensor::zeros({out_features});
-        register_parameter("bias", bias_);
+        bias_ = register_parameter("bias", Tensor::zeros({out_features}));
     }
 }
 
@@ -41,6 +39,25 @@ Tensor Linear::forward(const Tensor& input) {
     }
 
     return output;
+}
+
+void Linear::load_state_dict(const std::map<std::string, Tensor>& dict) {
+    // Call base class to copy data into parameters_ map
+    Module::load_state_dict(dict);
+    
+    // Re-assign weight_ and bias_ from state_dict() to ensure they're in sync.
+    // Even though weight_ and parameters_["weight"] should share the same TensorImpl
+    // after the data copy, we reassign to be absolutely sure they're synchronized.
+    auto updated_state = state_dict();
+    if (updated_state.count("weight") > 0) {
+        weight_ = updated_state["weight"];
+        // Force materialization to ensure the data is actually there
+        weight_.eval();
+    }
+    if (use_bias_ && updated_state.count("bias") > 0) {
+        bias_ = updated_state["bias"];
+        bias_.eval();
+    }
 }
 
 std::string Linear::to_string() const {

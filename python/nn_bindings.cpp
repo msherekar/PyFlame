@@ -61,6 +61,9 @@ void init_nn_bindings(py::module& m) {
     // -------------------------------------------------------------------------
     // Module base class
     // -------------------------------------------------------------------------
+    // Note: Module is abstract and cannot be directly subclassed from Python
+    // due to memory management complexities with std::enable_shared_from_this.
+    // Use functional activations (pf.relu, etc.) or create C++ modules instead.
     py::class_<Module, std::shared_ptr<Module>>(nn_m, "Module")
         .def("forward", static_cast<Tensor(Module::*)(const Tensor&)>(&Module::forward),
             py::arg("input"), "Forward pass")
@@ -98,8 +101,8 @@ void init_nn_bindings(py::module& m) {
             "Linear transformation: y = x @ W^T + b")
         .def_property_readonly("in_features", &Linear::in_features)
         .def_property_readonly("out_features", &Linear::out_features)
-        .def_property_readonly("weight", &Linear::weight)
-        .def_property_readonly("bias", &Linear::bias);
+        .def_property_readonly("weight", [](const Linear& self) { return self.weight(); })
+        .def_property_readonly("bias", [](const Linear& self) { return self.bias(); });
 
     // -------------------------------------------------------------------------
     // Convolution layers
@@ -119,7 +122,7 @@ void init_nn_bindings(py::module& m) {
         .def_property_readonly("in_channels", &Conv2d::in_channels)
         .def_property_readonly("out_channels", &Conv2d::out_channels)
         .def_property_readonly("kernel_size", &Conv2d::kernel_size)
-        .def_property_readonly("weight", &Conv2d::weight);
+        .def_property_readonly("weight", [](const Conv2d& self) { return self.weight(); });
 
     py::class_<Conv1d, Module, std::shared_ptr<Conv1d>>(nn_m, "Conv1d")
         .def(py::init<int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, bool>(),
@@ -131,8 +134,8 @@ void init_nn_bindings(py::module& m) {
             py::arg("dilation") = 1,
             py::arg("groups") = 1,
             py::arg("bias") = true)
-        .def_property_readonly("in_channels", &Conv1d::in_channels)
-        .def_property_readonly("out_channels", &Conv1d::out_channels);
+        .def_property_readonly("in_channels", [](const Conv1d& self) { return self.in_channels(); })
+        .def_property_readonly("out_channels", [](const Conv1d& self) { return self.out_channels(); });
 
     // -------------------------------------------------------------------------
     // Normalization layers
@@ -174,21 +177,17 @@ void init_nn_bindings(py::module& m) {
     // -------------------------------------------------------------------------
     py::class_<MaxPool2d, Module, std::shared_ptr<MaxPool2d>>(nn_m, "MaxPool2d")
         .def(py::init<std::array<int64_t, 2>, std::array<int64_t, 2>,
-                      std::array<int64_t, 2>, std::array<int64_t, 2>, bool>(),
+                      std::array<int64_t, 2>>(),
             py::arg("kernel_size"),
             py::arg("stride") = std::array<int64_t, 2>{0, 0},
-            py::arg("padding") = std::array<int64_t, 2>{0, 0},
-            py::arg("dilation") = std::array<int64_t, 2>{1, 1},
-            py::arg("ceil_mode") = false);
+            py::arg("padding") = std::array<int64_t, 2>{0, 0});
 
     py::class_<AvgPool2d, Module, std::shared_ptr<AvgPool2d>>(nn_m, "AvgPool2d")
         .def(py::init<std::array<int64_t, 2>, std::array<int64_t, 2>,
-                      std::array<int64_t, 2>, bool, bool>(),
+                      std::array<int64_t, 2>>(),
             py::arg("kernel_size"),
             py::arg("stride") = std::array<int64_t, 2>{0, 0},
-            py::arg("padding") = std::array<int64_t, 2>{0, 0},
-            py::arg("ceil_mode") = false,
-            py::arg("count_include_pad") = true);
+            py::arg("padding") = std::array<int64_t, 2>{0, 0});
 
     py::class_<AdaptiveAvgPool2d, Module, std::shared_ptr<AdaptiveAvgPool2d>>(nn_m, "AdaptiveAvgPool2d")
         .def(py::init<std::array<int64_t, 2>>(),
@@ -243,7 +242,7 @@ void init_nn_bindings(py::module& m) {
             py::arg("num_heads"),
             py::arg("dropout") = 0.0f,
             py::arg("bias") = true)
-        .def("forward", &CrossAttention::forward,
+        .def("forward", static_cast<Tensor(CrossAttention::*)(const Tensor&, const Tensor&)>(&CrossAttention::forward),
             py::arg("query"), py::arg("context"));
 
     // -------------------------------------------------------------------------
@@ -453,6 +452,12 @@ void init_nn_bindings(py::module& m) {
         .def_property_readonly("T_max", &CosineAnnealingLR::T_max)
         .def_property_readonly("eta_min", &CosineAnnealingLR::eta_min);
 
+    // Register enums BEFORE classes that use them as default arguments
+    py::enum_<ReduceLROnPlateau::Mode>(optim_m, "ReduceLROnPlateauMode")
+        .value("MIN", ReduceLROnPlateau::Mode::MIN)
+        .value("MAX", ReduceLROnPlateau::Mode::MAX)
+        .export_values();
+
     py::class_<ReduceLROnPlateau>(optim_m, "ReduceLROnPlateau")
         .def(py::init<Optimizer&, ReduceLROnPlateau::Mode, float, int64_t, float, int64_t, float>(),
             py::arg("optimizer"),
@@ -466,9 +471,9 @@ void init_nn_bindings(py::module& m) {
         .def("get_lr", &ReduceLROnPlateau::get_lr)
         .def("__repr__", &ReduceLROnPlateau::to_string);
 
-    py::enum_<ReduceLROnPlateau::Mode>(optim_m, "ReduceLROnPlateauMode")
-        .value("MIN", ReduceLROnPlateau::Mode::MIN)
-        .value("MAX", ReduceLROnPlateau::Mode::MAX)
+    py::enum_<OneCycleLR::AnnealStrategy>(optim_m, "AnnealStrategy")
+        .value("COS", OneCycleLR::AnnealStrategy::COS)
+        .value("LINEAR", OneCycleLR::AnnealStrategy::LINEAR)
         .export_values();
 
     py::class_<OneCycleLR, LRScheduler>(optim_m, "OneCycleLR")
@@ -481,9 +486,4 @@ void init_nn_bindings(py::module& m) {
             py::arg("div_factor") = 25.0f,
             py::arg("final_div_factor") = 1e4f,
             py::arg("last_epoch") = -1);
-
-    py::enum_<OneCycleLR::AnnealStrategy>(optim_m, "AnnealStrategy")
-        .value("COS", OneCycleLR::AnnealStrategy::COS)
-        .value("LINEAR", OneCycleLR::AnnealStrategy::LINEAR)
-        .export_values();
 }

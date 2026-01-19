@@ -65,6 +65,10 @@ Tensor Tensor::from_data(const void* data, std::vector<int64_t> shape, DType dty
     return Tensor(TensorImpl::from_data(data, shape, dtype, layout, data_size));
 }
 
+Tensor Tensor::from_impl(std::shared_ptr<TensorImpl> impl) {
+    return Tensor(impl);
+}
+
 // ============================================================================
 // Properties
 // ============================================================================
@@ -469,6 +473,30 @@ std::ostream& operator<<(std::ostream& os, const Tensor& t) {
 }
 
 // ============================================================================
+// Gradient operations
+// ============================================================================
+
+Tensor Tensor::grad() const {
+    if (!impl_ || !impl_->node()) return Tensor();
+    
+    auto node = impl_->node();
+    if (!node->has_attr("grad")) return Tensor();
+    
+    try {
+        auto grad_node = node->template get_attr<std::shared_ptr<ir::Node>>("grad", std::shared_ptr<ir::Node>(nullptr));
+        if (!grad_node) return Tensor();
+        return Tensor::from_impl(TensorImpl::from_node(impl_->graph(), grad_node));
+    } catch (...) {
+        return Tensor();
+    }
+}
+
+void Tensor::zero_grad() {
+    if (!impl_ || !impl_->node()) return;
+    impl_->node()->set_attr("grad", std::shared_ptr<ir::Node>(nullptr));
+}
+
+// ============================================================================
 // Free function operations
 // ============================================================================
 
@@ -491,12 +519,14 @@ Tensor matmul(const Tensor& a, const Tensor& b) {
         "matmul_" + std::to_string(graph->num_nodes())
     );
 
-    return Tensor(TensorImpl::from_node(graph, node));
+    return Tensor::from_impl(TensorImpl::from_node(graph, node));
 }
 
-Tensor operator@(const Tensor& a, const Tensor& b) {
-    return matmul(a, b);
-}
+// Note: operator@ (matrix multiplication) requires C++20 compiler support
+// Temporarily disabled for compatibility
+// Tensor operator@(const Tensor& a, const Tensor& b) {
+//     return matmul(a, b);
+// }
 
 // Activation functions
 Tensor relu(const Tensor& x) {
@@ -538,7 +568,7 @@ Tensor softmax(const Tensor& x, int dim) {
     );
     node->set_attr("dim", dim);
 
-    return Tensor(TensorImpl::from_node(graph, node));
+    return Tensor::from_impl(TensorImpl::from_node(graph, node));
 }
 
 Tensor log_softmax(const Tensor& x, int dim) {
@@ -555,7 +585,7 @@ Tensor log_softmax(const Tensor& x, int dim) {
     );
     node->set_attr("dim", dim);
 
-    return Tensor(TensorImpl::from_node(graph, node));
+    return Tensor::from_impl(TensorImpl::from_node(graph, node));
 }
 
 // Elementwise math
@@ -622,7 +652,7 @@ Tensor cat(const std::vector<Tensor>& tensors, int dim) {
     );
     node->set_attr("dim", dim);
 
-    return Tensor(TensorImpl::from_node(graph, node));
+    return Tensor::from_impl(TensorImpl::from_node(graph, node));
 }
 
 Tensor stack(const std::vector<Tensor>& tensors, int dim) {

@@ -250,6 +250,59 @@ private:
                 }
                 break;
 
+            // Softmax (over last dimension)
+            case ir::OpType::SOFTMAX: {
+                auto shape = inputs[0]->shape();
+                int64_t dim = shape.back();
+                int64_t batch = numel / dim;
+                for (int64_t b = 0; b < batch; ++b) {
+                    const float* row = input_ptrs[0] + b * dim;
+                    float* out_row = out + b * dim;
+                    // Find max for numerical stability
+                    float max_val = row[0];
+                    for (int64_t i = 1; i < dim; ++i) {
+                        max_val = std::max(max_val, row[i]);
+                    }
+                    // Compute exp and sum
+                    float sum = 0.0f;
+                    for (int64_t i = 0; i < dim; ++i) {
+                        out_row[i] = std::exp(row[i] - max_val);
+                        sum += out_row[i];
+                    }
+                    // Normalize
+                    for (int64_t i = 0; i < dim; ++i) {
+                        out_row[i] /= sum;
+                    }
+                }
+                break;
+            }
+
+            case ir::OpType::LOG_SOFTMAX: {
+                auto shape = inputs[0]->shape();
+                int64_t dim = shape.back();
+                int64_t batch = numel / dim;
+                for (int64_t b = 0; b < batch; ++b) {
+                    const float* row = input_ptrs[0] + b * dim;
+                    float* out_row = out + b * dim;
+                    // Find max for numerical stability
+                    float max_val = row[0];
+                    for (int64_t i = 1; i < dim; ++i) {
+                        max_val = std::max(max_val, row[i]);
+                    }
+                    // Compute sum of exp
+                    float sum = 0.0f;
+                    for (int64_t i = 0; i < dim; ++i) {
+                        sum += std::exp(row[i] - max_val);
+                    }
+                    float log_sum = std::log(sum);
+                    // Compute log softmax
+                    for (int64_t i = 0; i < dim; ++i) {
+                        out_row[i] = row[i] - max_val - log_sum;
+                    }
+                }
+                break;
+            }
+
             // Reductions (simplified - full reduction only)
             case ir::OpType::SUM: {
                 int64_t input_numel = inputs[0]->numel();

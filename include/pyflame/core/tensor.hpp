@@ -49,6 +49,10 @@ public:
                            DType dtype = DType::Float32,
                            MeshLayout layout = MeshLayout::SinglePE(),
                            size_t data_size = 0);  // Optional buffer size for validation
+    
+    // Internal factory method for creating Tensor from TensorImpl
+    // Used by nn classes and other internal code
+    static Tensor from_impl(std::shared_ptr<TensorImpl> impl);
 
     // Properties
     std::vector<int64_t> shape() const;
@@ -130,6 +134,10 @@ public:
     Tensor operator>(const Tensor& other) const;
     Tensor operator>=(const Tensor& other) const;
 
+    // Gradient operations
+    Tensor grad() const;
+    void zero_grad();
+
     // Internal access
     std::shared_ptr<TensorImpl> impl() const { return impl_; }
     std::shared_ptr<ir::Graph> graph() const;
@@ -144,11 +152,33 @@ private:
     std::shared_ptr<TensorImpl> impl_;
 
     friend class TensorImpl;
+    // Free functions that need to create Tensors
+    friend Tensor matmul(const Tensor& a, const Tensor& b);
+    friend Tensor relu(const Tensor& x);
+    friend Tensor sigmoid(const Tensor& x);
+    friend Tensor tanh(const Tensor& x);
+    friend Tensor gelu(const Tensor& x);
+    friend Tensor silu(const Tensor& x);
+    friend Tensor softmax(const Tensor& x, int dim);
+    friend Tensor log_softmax(const Tensor& x, int dim);
+    friend Tensor abs(const Tensor& x);
+    friend Tensor sqrt(const Tensor& x);
+    friend Tensor exp(const Tensor& x);
+    friend Tensor log(const Tensor& x);
+    friend Tensor sin(const Tensor& x);
+    friend Tensor cos(const Tensor& x);
+    friend Tensor pow(const Tensor& base, const Tensor& exponent);
+    friend Tensor pow(const Tensor& base, float exponent);
+    friend Tensor cat(const std::vector<Tensor>& tensors, int dim);
+    friend Tensor stack(const std::vector<Tensor>& tensors, int dim);
+    friend Tensor broadcast_to(const Tensor& x, std::vector<int64_t> shape);
 };
 
 // Free function operations
 Tensor matmul(const Tensor& a, const Tensor& b);
-Tensor operator@(const Tensor& a, const Tensor& b);
+// Note: operator@ (matrix multiplication) requires C++20 compiler support
+// Temporarily disabled for compatibility
+// Tensor operator@(const Tensor& a, const Tensor& b);
 
 // Activation functions
 Tensor relu(const Tensor& x);

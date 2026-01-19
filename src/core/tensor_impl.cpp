@@ -2,6 +2,7 @@
 #include "pyflame/ir/shape_inference.hpp"
 #include <cmath>
 #include <algorithm>
+#include <memory>
 
 namespace pyflame {
 
@@ -47,15 +48,21 @@ void TensorImpl::execute_cpu() {
     );
 
     // Get input data (forces their materialization)
+    // Keep input TensorImpls alive to prevent data deallocation
+    std::vector<std::shared_ptr<TensorImpl>> input_impls;
     std::vector<const float*> input_data;
     for (const auto& input : inputs) {
-        // Find or create TensorImpl for input
-        // For now, assume inputs are already materialized or are constants
         if (input->has_constant_data()) {
             input_data.push_back(input->constant_data_as<float>());
+            input_impls.push_back(nullptr);  // No need to keep constant impl
         } else {
-            // This is a simplification - in real impl, we'd track TensorImpl for each node
-            input_data.push_back(nullptr);
+            // Create TensorImpl to materialize input
+            auto input_impl = std::make_shared<TensorImpl>();
+            input_impl->graph_ = graph_;
+            input_impl->node_ = input;
+            input_impl->materialize();  // This will recursively materialize
+            input_impls.push_back(input_impl);  // Keep alive
+            input_data.push_back(reinterpret_cast<const float*>(input_impl->data()));
         }
     }
 
@@ -197,6 +204,113 @@ void TensorImpl::execute_cpu() {
             }
             break;
 
+        // Softmax operations
+        case ir::OpType::SOFTMAX: {
+            if (input_data[0]) {
+                constexpr float EPSILON = 1e-7f;
+                auto shape = inputs[0]->shape();
+                int dim_attr = node_->get_attr<int>("dim", -1);
+                
+                // Handle negative dimension (count from end)
+                int dim_idx = (dim_attr < 0) ? static_cast<int>(shape.size()) + dim_attr : dim_attr;
+                if (dim_idx < 0 || dim_idx >= static_cast<int>(shape.size())) {
+                    throw std::runtime_error("Softmax dimension out of range");
+                }
+                
+                // Compute batch size and dimension size
+                int64_t dim_size = shape[dim_idx];
+                int64_t batch_size = numel / dim_size;
+                
+                if (dim_size <= 0) {
+                    throw std::invalid_argument("Softmax dimension must be positive");
+                }
+                
+                // For now, handle only softmax over last dimension (simplified)
+                // Full implementation would need to handle arbitrary dimensions
+                if (dim_idx == static_cast<int>(shape.size()) - 1) {
+                    for (int64_t b = 0; b < batch_size; ++b) {
+                        const float* row = input_data[0] + b * dim_size;
+                        float* out_row = output + b * dim_size;
+                        
+                        // Find max for numerical stability
+                        float max_val = row[0];
+                        for (int64_t i = 1; i < dim_size; ++i) {
+                            max_val = std::max(max_val, row[i]);
+                        }
+                        
+                        // Compute exp and sum
+                        float sum = 0.0f;
+                        for (int64_t i = 0; i < dim_size; ++i) {
+                            out_row[i] = std::exp(row[i] - max_val);
+                            sum += out_row[i];
+                        }
+                        
+                        // Normalize with epsilon to avoid division by zero
+                        if (sum < EPSILON) {
+                            sum = EPSILON;
+                        }
+                        for (int64_t i = 0; i < dim_size; ++i) {
+                            out_row[i] /= sum;
+                        }
+                    }
+                } else {
+                    throw std::runtime_error("Softmax over non-last dimension not yet implemented in CPU executor");
+                }
+            }
+            break;
+        }
+
+        case ir::OpType::LOG_SOFTMAX: {
+            if (input_data[0]) {
+                constexpr float EPSILON = 1e-7f;
+                auto shape = inputs[0]->shape();
+                int dim_attr = node_->get_attr<int>("dim", -1);
+                
+                // Handle negative dimension (count from end)
+                int dim_idx = (dim_attr < 0) ? static_cast<int>(shape.size()) + dim_attr : dim_attr;
+                if (dim_idx < 0 || dim_idx >= static_cast<int>(shape.size())) {
+                    throw std::runtime_error("Log-softmax dimension out of range");
+                }
+                
+                // Compute batch size and dimension size
+                int64_t dim_size = shape[dim_idx];
+                int64_t batch_size = numel / dim_size;
+                
+                if (dim_size <= 0) {
+                    throw std::invalid_argument("Log-softmax dimension must be positive");
+                }
+                
+                // For now, handle only log-softmax over last dimension (simplified)
+                if (dim_idx == static_cast<int>(shape.size()) - 1) {
+                    for (int64_t b = 0; b < batch_size; ++b) {
+                        const float* row = input_data[0] + b * dim_size;
+                        float* out_row = output + b * dim_size;
+                        
+                        // Find max for numerical stability
+                        float max_val = row[0];
+                        for (int64_t i = 1; i < dim_size; ++i) {
+                            max_val = std::max(max_val, row[i]);
+                        }
+                        
+                        // Compute log-sum-exp
+                        float sum_exp = 0.0f;
+                        for (int64_t i = 0; i < dim_size; ++i) {
+                            sum_exp += std::exp(row[i] - max_val);
+                        }
+                        float log_sum_exp = std::log(std::max(sum_exp, EPSILON)) + max_val;
+                        
+                        // Compute log-softmax
+                        for (int64_t i = 0; i < dim_size; ++i) {
+                            out_row[i] = row[i] - log_sum_exp;
+                        }
+                    }
+                } else {
+                    throw std::runtime_error("Log-softmax over non-last dimension not yet implemented in CPU executor");
+                }
+            }
+            break;
+        }
+
         // Reductions
         case ir::OpType::SUM: {
             if (input_data[0]) {
@@ -242,6 +356,181 @@ void TensorImpl::execute_cpu() {
                     min_val = std::min(min_val, input_data[0][i]);
                 }
                 output[0] = min_val;
+            }
+            break;
+        }
+
+        case ir::OpType::MATMUL: {
+            if (input_data[0] && input_data[1]) {
+                // Get shapes: A [M, K], B [K, N], C [M, N]
+                const auto& a_shape = inputs[0]->output_spec().shape;
+                const auto& b_shape = inputs[1]->output_spec().shape;
+                
+                int64_t M = a_shape[0];
+                int64_t K = a_shape.size() > 1 ? a_shape[1] : 1;
+                int64_t N = b_shape.size() > 1 ? b_shape[1] : 1;
+                
+                // Simple matrix multiplication
+                for (int64_t i = 0; i < M; ++i) {
+                    for (int64_t j = 0; j < N; ++j) {
+                        float sum = 0.0f;
+                        for (int64_t k = 0; k < K; ++k) {
+                            sum += input_data[0][i * K + k] * input_data[1][k * N + j];
+                        }
+                        output[i * N + j] = sum;
+                    }
+                }
+            }
+            break;
+        }
+
+        case ir::OpType::TRANSPOSE: {
+            if (input_data[0]) {
+                const auto& in_shape = inputs[0]->output_spec().shape;
+                
+                // For 2D transpose: swap rows and columns
+                if (in_shape.size() == 2) {
+                    int64_t M = in_shape[0];
+                    int64_t N = in_shape[1];
+                    for (int64_t i = 0; i < M; ++i) {
+                        for (int64_t j = 0; j < N; ++j) {
+                            output[j * M + i] = input_data[0][i * N + j];
+                        }
+                    }
+                } else {
+                    // For higher dimensions, copy as-is (simplified)
+                    for (int64_t i = 0; i < numel; ++i) {
+                        output[i] = input_data[0][i];
+                    }
+                }
+            }
+            break;
+        }
+
+        // Comparison operations
+        case ir::OpType::LT:
+        case ir::OpType::LESS: {
+            if (input_data[0] && input_data[1]) {
+                for (int64_t i = 0; i < numel; ++i) {
+                    output[i] = (input_data[0][i] < input_data[1][i]) ? 1.0f : 0.0f;
+                }
+            }
+            break;
+        }
+
+        // Element-wise maximum/minimum
+        case ir::OpType::MAX_BINARY:
+        case ir::OpType::MAXIMUM: {
+            if (input_data[0] && input_data[1]) {
+                for (int64_t i = 0; i < numel; ++i) {
+                    output[i] = std::max(input_data[0][i], input_data[1][i]);
+                }
+            }
+            break;
+        }
+
+        case ir::OpType::MIN_BINARY:
+        case ir::OpType::MINIMUM: {
+            if (input_data[0] && input_data[1]) {
+                for (int64_t i = 0; i < numel; ++i) {
+                    output[i] = std::min(input_data[0][i], input_data[1][i]);
+                }
+            }
+            break;
+        }
+
+        case ir::OpType::WHERE: {
+            // WHERE(condition, x, y): output[i] = condition[i] ? x[i] : y[i]
+            if (input_data[0] && input_data[1] && input_data[2]) {
+                for (int64_t i = 0; i < numel; ++i) {
+                    output[i] = (input_data[0][i] != 0.0f) ? input_data[1][i] : input_data[2][i];
+                }
+            }
+            break;
+        }
+
+        case ir::OpType::CROSS_ENTROPY_LOSS: {
+            if (input_data[0] && input_data[1]) {
+                // input: [N, C] logits, target: [N] class indices
+                auto input_shape = inputs[0]->shape();
+                auto target_shape = inputs[1]->shape();
+                
+                if (input_shape.size() != 2) {
+                    throw std::runtime_error("CrossEntropyLoss expects 2D input [batch, classes]");
+                }
+                
+                int64_t batch_size = input_shape[0];
+                int64_t num_classes = input_shape[1];
+                int64_t ignore_index = node_->get_attr<int64_t>("ignore_index", -100);
+                float label_smoothing = node_->get_attr<float>("label_smoothing", 0.0f);
+                
+                const float* logits = input_data[0];
+                
+                // Target might be int32 or float32 - handle both
+                // Check dtype or cast appropriately
+                int32_t target_class = 0;
+                
+                // Compute cross entropy: -log(softmax(logits)[target])
+                // For numerical stability: log_softmax then negate at target
+                for (int64_t n = 0; n < batch_size; ++n) {
+                    const float* logit_row = logits + n * num_classes;
+                    
+                    // Get target class - handle both int32 and float32
+                    if (inputs[1]->dtype() == DType::Int32) {
+                        const int32_t* targets = reinterpret_cast<const int32_t*>(input_data[1]);
+                        target_class = targets[n];
+                    } else {
+                        // Float32 - cast to int
+                        target_class = static_cast<int32_t>(input_data[1][n]);
+                    }
+                    float* loss_val = output + n;
+                    
+                    // Skip if ignore_index
+                    if (target_class == ignore_index) {
+                        *loss_val = 0.0f;
+                        continue;
+                    }
+                    
+                    // Validate target
+                    if (target_class < 0 || target_class >= num_classes) {
+                        throw std::runtime_error("Target class out of range: " + 
+                            std::to_string(target_class) + " >= " + std::to_string(num_classes));
+                    }
+                    
+                    // Compute log-softmax for numerical stability
+                    // Find max for stability
+                    float max_logit = logit_row[0];
+                    for (int64_t c = 1; c < num_classes; ++c) {
+                        max_logit = std::max(max_logit, logit_row[c]);
+                    }
+                    
+                    // Compute log-sum-exp
+                    float sum_exp = 0.0f;
+                    for (int64_t c = 0; c < num_classes; ++c) {
+                        sum_exp += std::exp(logit_row[c] - max_logit);
+                    }
+                    constexpr float EPSILON = 1e-7f;
+                    float log_sum_exp = std::log(std::max(sum_exp, EPSILON)) + max_logit;
+                    
+                    // Cross entropy = -log_softmax[target] = -(logit[target] - log_sum_exp)
+                    float log_prob = logit_row[target_class] - log_sum_exp;
+                    
+                    // Apply label smoothing if needed
+                    if (label_smoothing > 0.0f) {
+                        float smooth_weight = label_smoothing / num_classes;
+                        float true_weight = 1.0f - label_smoothing;
+                        // Smoothed loss: -sum(weight * log_prob)
+                        float smoothed_loss = 0.0f;
+                        for (int64_t c = 0; c < num_classes; ++c) {
+                            float weight = (c == target_class) ? true_weight : smooth_weight;
+                            float c_log_prob = logit_row[c] - log_sum_exp;
+                            smoothed_loss -= weight * c_log_prob;
+                        }
+                        *loss_val = smoothed_loss;
+                    } else {
+                        *loss_val = -log_prob;
+                    }
+                }
             }
             break;
         }

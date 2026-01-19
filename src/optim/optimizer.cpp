@@ -1,4 +1,7 @@
 #include "pyflame/optim/optimizer.hpp"
+#include "pyflame/core/tensor_impl.hpp"
+#include "pyflame/ir/graph.hpp"
+#include "pyflame/ir/op_type.hpp"
 
 #include <cmath>
 #include <sstream>
@@ -83,7 +86,7 @@ void SGD::step() {
         if (momentum_ != 0.0f) {
             if (momentum_buffers_[i].numel() == 0) {
                 // First step: initialize buffer with gradient
-                momentum_buffers_[i] = grad.clone();
+                momentum_buffers_[i] = grad;  // Copy constructor
             } else {
                 // buf = momentum * buf + (1 - dampening) * grad
                 momentum_buffers_[i] = momentum_buffers_[i] * momentum_ +
@@ -217,7 +220,12 @@ void Adam::step() {
         Tensor denom;
         if (amsgrad_) {
             // Use maximum of all second moments
-            max_exp_avg_sq_[i] = maximum(max_exp_avg_sq_[i], exp_avg_sq_[i]);
+            // Elementwise maximum: use MAX_BINARY operation via graph
+            auto graph = max_exp_avg_sq_[i].graph();
+            auto max_node = graph->create_op(ir::OpType::MAX_BINARY,
+                {max_exp_avg_sq_[i].node(), exp_avg_sq_[i].node()},
+                max_exp_avg_sq_[i].node()->output_spec());
+            max_exp_avg_sq_[i] = Tensor::from_impl(TensorImpl::from_node(graph, max_node));
             // denom = sqrt(max_v / bias_correction2) + eps
             denom = sqrt(max_exp_avg_sq_[i] / bias_correction2) + eps_;
         } else {
@@ -349,7 +357,12 @@ void AdamW::step() {
 
         Tensor denom;
         if (amsgrad_) {
-            max_exp_avg_sq_[i] = maximum(max_exp_avg_sq_[i], exp_avg_sq_[i]);
+            // Elementwise maximum: use MAX_BINARY operation via graph
+            auto graph = max_exp_avg_sq_[i].graph();
+            auto max_node = graph->create_op(ir::OpType::MAX_BINARY,
+                {max_exp_avg_sq_[i].node(), exp_avg_sq_[i].node()},
+                max_exp_avg_sq_[i].node()->output_spec());
+            max_exp_avg_sq_[i] = Tensor::from_impl(TensorImpl::from_node(graph, max_node));
             denom = sqrt(max_exp_avg_sq_[i] / bias_correction2) + eps_;
         } else {
             denom = sqrt(exp_avg_sq_[i] / bias_correction2) + eps_;

@@ -296,7 +296,7 @@ void ReduceLROnPlateau::step(float metric) {
         num_bad_epochs_++;
     }
 
-    // Reduce LR if patience exceeded
+    // Reduce LR if patience exceeded (after patience epochs without improvement)
     if (num_bad_epochs_ > patience_) {
         float old_lr = optimizer_.get_lr();
         float new_lr = std::max(old_lr * factor_, min_lr_);

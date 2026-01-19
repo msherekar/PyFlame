@@ -118,7 +118,7 @@ pyflame = "pyflame.cli:main"
 [tool.scikit-build]
 minimum-version = "0.8"
 build-dir = "build/{wheel_tag}"
-cmake.minimum-version = "3.20"
+cmake.version = ">=3.20"
 cmake.build-type = "Release"
 cmake.args = [
     "-DPYFLAME_BUILD_PYTHON=ON",

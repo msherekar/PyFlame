@@ -95,6 +95,10 @@ public:
     Tensor forward(const Tensor& input) override;
     std::string to_string() const override;
 
+    // Accessors
+    int64_t in_channels() const { return in_channels_; }
+    int64_t out_channels() const { return out_channels_; }
+
     Tensor& weight() { return weight_; }
     Tensor& bias() { return bias_; }
 

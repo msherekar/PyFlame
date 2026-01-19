@@ -73,7 +73,7 @@ public:
     std::map<std::string, Tensor> state_dict() const;
 
     /// Load state dictionary
-    void load_state_dict(const std::map<std::string, Tensor>& dict);
+    virtual void load_state_dict(const std::map<std::string, Tensor>& dict);
 
     // ========================================================================
     // Module Hierarchy
@@ -137,6 +137,9 @@ public:
 
     /// Construct from list of modules
     Sequential(std::initializer_list<std::shared_ptr<Module>> modules);
+    
+    /// Construct from vector of modules
+    Sequential(const std::vector<std::shared_ptr<Module>>& modules);
 
     /// Add a module
     void add(std::shared_ptr<Module> module);
@@ -146,6 +149,7 @@ public:
 
     /// Access module by index
     std::shared_ptr<Module> operator[](size_t idx) const;
+    std::shared_ptr<Module> at(size_t idx) const { return (*this)[idx]; }
 
     /// Number of modules
     size_t size() const { return modules_.size(); }

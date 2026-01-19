@@ -17,6 +17,9 @@ public:
     /// Forward pass
     Tensor forward(const Tensor& input) override;
 
+    /// Load state dictionary (override to update weight_ and bias_ members)
+    void load_state_dict(const std::map<std::string, Tensor>& dict) override;
+
     /// String representation
     std::string to_string() const override;
 

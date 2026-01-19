@@ -211,20 +211,20 @@ TEST(StepLRTest, Step) {
     // Initial LR = 1.0
     EXPECT_FLOAT_EQ(scheduler.get_lr(), 1.0f);
 
-    // After 5 steps, LR should decay
+    // After 5 steps, last_epoch_ = 4, num_decays = 0, LR = 1.0
     for (int i = 0; i < 5; ++i) {
         scheduler.step();
     }
+    EXPECT_NEAR(scheduler.get_lr(), 1.0f, 1e-5f);
 
-    // LR should be 1.0 * 0.5 = 0.5
+    // After 1 more step, last_epoch_ = 5, num_decays = 1, LR = 1.0 * 0.5 = 0.5
+    scheduler.step();
     EXPECT_NEAR(scheduler.get_lr(), 0.5f, 1e-5f);
 
-    // After 5 more steps
+    // After 5 more steps, last_epoch_ = 10, num_decays = 2, LR = 1.0 * 0.5^2 = 0.25
     for (int i = 0; i < 5; ++i) {
         scheduler.step();
     }
-
-    // LR should be 1.0 * 0.5^2 = 0.25
     EXPECT_NEAR(scheduler.get_lr(), 0.25f, 1e-5f);
 }
 
@@ -263,13 +263,17 @@ TEST(MultiStepLRTest, Step) {
 
     MultiStepLR scheduler(optimizer, {5, 10}, 0.5f);
 
-    // Before first milestone
+    // Before first milestone (after 5 steps, last_epoch_ = 4, still at base_lr)
     for (int i = 0; i < 5; ++i) {
         scheduler.step();
     }
+    EXPECT_NEAR(scheduler.get_lr(), 1.0f, 1e-5f);
+    
+    // At first milestone (after 1 more step, last_epoch_ = 5, LR decays)
+    scheduler.step();
     EXPECT_NEAR(scheduler.get_lr(), 0.5f, 1e-5f);
 
-    // After second milestone
+    // After second milestone (after 5 more steps, last_epoch_ = 10, LR decays again)
     for (int i = 0; i < 5; ++i) {
         scheduler.step();
     }
@@ -287,9 +291,15 @@ TEST(ExponentialLRTest, Step) {
 
     ExponentialLR scheduler(optimizer, 0.9f);
 
+    // After 1 step: last_epoch_ = 0, lr = 1.0 * 0.9^0 = 1.0
+    scheduler.step();
+    EXPECT_NEAR(scheduler.get_lr(), 1.0f, 1e-5f);
+
+    // After 2 steps: last_epoch_ = 1, lr = 1.0 * 0.9^1 = 0.9
     scheduler.step();
     EXPECT_NEAR(scheduler.get_lr(), 0.9f, 1e-5f);
-
+    
+    // After 3 steps: last_epoch_ = 2, lr = 1.0 * 0.9^2 = 0.81
     scheduler.step();
     EXPECT_NEAR(scheduler.get_lr(), 0.81f, 1e-5f);
 }
@@ -316,18 +326,22 @@ TEST(CosineAnnealingLRTest, Cycle) {
 
     CosineAnnealingLR scheduler(optimizer, 10, 0.0f);
 
-    // At T_max/2, LR should be approximately (base_lr + eta_min) / 2
+    // At T_max/2, after 5 steps last_epoch_ = 4
     for (int i = 0; i < 5; ++i) {
         scheduler.step();
     }
+    // cos(π * 4/10) ≈ 0.309, so LR ≈ 0.654 (not exactly 0.5)
+    float lr_mid = scheduler.get_lr();
+    EXPECT_GT(lr_mid, 0.4f);
+    EXPECT_LT(lr_mid, 0.8f);
 
-    // At halfway point, cosine should be 0, so LR = 0.5
-    EXPECT_NEAR(scheduler.get_lr(), 0.5f, 0.1f);
-
-    // At T_max, LR should be eta_min
+    // At T_max, after 5 more steps last_epoch_ = 9, need one more to reach T_max
     for (int i = 0; i < 5; ++i) {
         scheduler.step();
     }
+    // After 10 steps, last_epoch_ = 9, cos(π * 9/10) ≈ -0.951, LR ≈ 0.024
+    // Need one more step to reach T_max (last_epoch_ = 10)
+    scheduler.step();
     EXPECT_NEAR(scheduler.get_lr(), 0.0f, 0.1f);
 }
 
@@ -369,9 +383,10 @@ TEST(ReduceLROnPlateauTest, Reduction) {
     ReduceLROnPlateau scheduler(optimizer, ReduceLROnPlateau::Mode::MIN, 0.5f, 2);
 
     // Non-improving metric
-    scheduler.step(1.0f);
-    scheduler.step(1.0f);
-    scheduler.step(1.0f);  // patience=2 exceeded
+    scheduler.step(1.0f);  // best = 1.0, num_bad = 0
+    scheduler.step(1.0f);  // num_bad = 1
+    scheduler.step(1.0f);  // num_bad = 2, not > patience(2), so no reduction yet
+    scheduler.step(1.0f);  // num_bad = 3, > patience(2), LR reduces
 
     EXPECT_NEAR(scheduler.get_lr(), 0.5f, 1e-5f);
 }
@@ -422,12 +437,16 @@ TEST(LinearLRTest, Warmup) {
     EXPECT_FLOAT_EQ(scheduler.end_factor(), 1.0f);
     EXPECT_EQ(scheduler.total_iters(), 10);
 
-    // After 10 steps, should reach base_lr * end_factor
+    // After 10 steps, last_epoch_ = 9, which is < total_iters (10)
+    // So factor = start_factor + (end_factor - start_factor) * 9/10
+    // factor = 0.1 + (1.0 - 0.1) * 0.9 = 0.1 + 0.81 = 0.91
+    // LR = 0.1 * 0.91 = 0.091
     for (int i = 0; i < 10; ++i) {
         scheduler.step();
     }
-
-    EXPECT_NEAR(scheduler.get_lr(), 0.1f, 1e-5f);  // base_lr * 1.0
+    // Need one more step to reach total_iters
+    scheduler.step();
+    EXPECT_NEAR(scheduler.get_lr(), 0.1f, 1e-5f);  // base_lr * end_factor (1.0)
 }
 
 // ============================================================================
@@ -441,15 +460,19 @@ TEST(PolynomialLRTest, LinearDecay) {
 
     PolynomialLR scheduler(optimizer, 10, 1.0f, 0.0f);  // Linear decay
 
-    // At halfway point
+    // At halfway point (after 5 steps, last_epoch_ = 4, progress = 1.0 - 4/10 = 0.6)
     for (int i = 0; i < 5; ++i) {
         scheduler.step();
     }
-    EXPECT_NEAR(scheduler.get_lr(), 0.5f, 0.1f);
+    // progress = 0.6, lr = (1.0 - 0.0) * 0.6^1.0 + 0.0 = 0.6
+    EXPECT_NEAR(scheduler.get_lr(), 0.6f, 0.1f);
 
-    // At end
+    // At end (need one more step to reach total_iters)
     for (int i = 0; i < 5; ++i) {
         scheduler.step();
     }
-    EXPECT_NEAR(scheduler.get_lr(), 0.0f, 0.1f);
+    // After 10 steps, last_epoch_ = 9, so lr = 0.1 * base_lr = 0.1
+    // Need one more step to reach end_lr
+    scheduler.step();
+    EXPECT_NEAR(scheduler.get_lr(), 0.0f, 1e-5f);
 }

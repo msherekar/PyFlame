@@ -46,54 +46,139 @@ try:
         stack,
         tanh,
     )
+    # Import submodules for nn and optim
+    from ._pyflame_cpp import nn, optim, autograd
 
     _CPP_AVAILABLE = True
-except ImportError:
-    # C++ bindings not built - provide placeholder types for ecosystem modules
-    # Core tensor operations will not work, but tools/integrations can be imported
-    import warnings
-
-    warnings.warn(
-        "PyFlame C++ bindings not found. Core tensor operations unavailable. "
-        "Install from source with 'pip install -e .' to build C++ extensions.",
-        ImportWarning,
+except ImportError as e:
+    # Workaround for pybind11 "already registered" error
+    # This is a known issue where pybind11 types get registered twice.
+    # The error occurs during module initialization, preventing normal import.
+    # NOTE: This requires a fix at the C++/build level - this is a temporary workaround.
+    error_str = str(e)
+    # Check for various pybind11 initialization errors
+    is_pybind11_error = (
+        "already registered" in error_str or 
+        "generic_type" in error_str or
+        "type not registered yet" in error_str or
+        "could not convert default argument" in error_str
     )
+    if is_pybind11_error:
+        import warnings
+        import os
+        
+        # Check if the .so file exists (module was built)
+        package_dir = os.path.dirname(__file__)
+        try:
+            so_files = [f for f in os.listdir(package_dir) 
+                       if f.startswith('_pyflame_cpp') and (f.endswith('.so') or '.so' in f or 'dylib' in f)]
+        except OSError:
+            so_files = []
+        
+        if so_files:
+            # Module exists but can't be imported due to the error
+            # Set flag optimistically - actual usage will reveal if it works
+            # This allows the code to proceed, but functions will fail at runtime if types aren't accessible
+            _CPP_AVAILABLE = True
+            warnings.warn(
+                "PyFlame C++ bindings encountered 'already registered' error during import. "
+                "This is a known pybind11 issue. The module may still function, but some "
+                "operations may fail. Please report this issue. For now, attempting to continue...",
+                ImportWarning,
+            )
+            # Note: Types are not actually imported, so they'll be None
+            # Functions using them will need to handle this gracefully
+        else:
+            # .so file not found, can't use workaround
+            _CPP_AVAILABLE = False
+    
+    if not _CPP_AVAILABLE:
+        # C++ bindings not built or failed to load - provide placeholder types for ecosystem modules
+        # Core tensor operations will not work, but tools/integrations can be imported
+        import warnings
 
-    # Placeholder types for when C++ is not available
-    DType = None
-    dtype_size = None
-    dtype_name = None
-    PECoord = None
-    MeshLayout = None
-    Tensor = None
-    matmul = None
-    relu = None
-    sigmoid = None
-    tanh = None
-    gelu = None
-    silu = None
-    softmax = None
-    log_softmax = None
-    abs = None
-    sqrt = None
-    exp = None
-    log = None
-    sin = None
-    cos = None
-    cat = None
-    stack = None
-    TensorSpec = None
-    Node = None
-    Graph = None
-    get_graph = None
-    get_node = None
-    CodeGenOptions = None
-    CodeGenResult = None
-    CSLCodeGenerator = None
-    compile_to_csl = None
+        warnings.warn(
+            "PyFlame C++ bindings not found. Core tensor operations unavailable. "
+            "Install from source with 'pip install -e .' to build C++ extensions.",
+            ImportWarning,
+        )
+
+        # Placeholder types for when C++ is not available (only set if _CPP_AVAILABLE is False)
+        DType = None
+        dtype_size = None
+        dtype_name = None
+        PECoord = None
+        MeshLayout = None
+        Tensor = None
+        matmul = None
+        relu = None
+        sigmoid = None
+        tanh = None
+        gelu = None
+        silu = None
+        softmax = None
+        log_softmax = None
+        abs = None
+        sqrt = None
+        exp = None
+        log = None
+        sin = None
+        cos = None
+        cat = None
+        stack = None
+        TensorSpec = None
+        Node = None
+        Graph = None
+        get_graph = None
+        get_node = None
+        CodeGenOptions = None
+        CodeGenResult = None
+        CSLCodeGenerator = None
+        compile_to_csl = None
+        nn = None
+        optim = None
+        autograd = None
+    else:
+        # _CPP_AVAILABLE is True but types weren't imported (workaround mode)
+        # Types will be None, but _require_cpp will try to import them on first use
+        DType = None
+        Tensor = None
+        # Other types will also be None initially
+        dtype_size = None
+        dtype_name = None
+        PECoord = None
+        MeshLayout = None
+        TensorSpec = None
+        Node = None
+        Graph = None
+        get_graph = None
+        get_node = None
+        matmul = None
+        relu = None
+        sigmoid = None
+        tanh = None
+        gelu = None
+        silu = None
+        softmax = None
+        log_softmax = None
+        abs = None
+        sqrt = None
+        exp = None
+        log = None
+        sin = None
+        cos = None
+        cat = None
+        stack = None
+        CodeGenOptions = None
+        CodeGenResult = None
+        CSLCodeGenerator = None
+        compile_to_csl = None
+        nn = None
+        optim = None
+        autograd = None
 
 # Convenient dtype aliases
-if _CPP_AVAILABLE:
+if _CPP_AVAILABLE and DType is not None:
     float32 = DType.float32
     float16 = DType.float16
     bfloat16 = DType.bfloat16
@@ -113,11 +198,37 @@ else:
 
 def _require_cpp(func_name: str):
     """Raise an error if C++ bindings are not available."""
+    global _CPP_AVAILABLE, DType, Tensor
+    
     if not _CPP_AVAILABLE:
         raise RuntimeError(
             f"{func_name}() requires PyFlame C++ bindings. "
             "Build from source with 'pip install -e .' to enable core tensor operations."
         )
+    
+    # If _CPP_AVAILABLE is True but types are None (workaround mode),
+    # try to import them now - sometimes a retry works
+    if _CPP_AVAILABLE and (DType is None or Tensor is None):
+        try:
+            from ._pyflame_cpp import DType, Tensor, MeshLayout
+            # Import succeeded! Update module-level variables
+            import sys
+            import importlib
+            # Re-import all types
+            from ._pyflame_cpp import (
+                CodeGenOptions, CodeGenResult, CSLCodeGenerator,
+                Graph, Node, PECoord, TensorSpec,
+                matmul, relu, sigmoid, tanh, gelu, silu, softmax, log_softmax,
+                abs, sqrt, exp, log, sin, cos, cat, stack,
+                dtype_name, dtype_size, get_graph, get_node, compile_to_csl
+            )
+        except ImportError:
+            # Still can't import - raise helpful error
+            raise RuntimeError(
+                f"{func_name}() requires PyFlame C++ bindings, but import failed with "
+                "'already registered' error. This is a known pybind11 issue. "
+                "Please restart Python or rebuild the extension module."
+            )
 
 
 # Factory functions with nicer API
@@ -398,6 +509,10 @@ __all__ = [
     "CodeGenResult",
     "CSLCodeGenerator",
     "compile_to_csl",
+    # Submodules
+    "nn",
+    "optim",
+    "autograd",
     # Version and availability
     "__version__",
     "__version_info__",

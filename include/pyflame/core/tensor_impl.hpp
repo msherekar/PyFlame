@@ -357,6 +357,9 @@ public:
     /// Set the current graph (for testing/advanced use)
     static void set_current_graph(std::shared_ptr<ir::Graph> graph);
 
+    /// Execute the operation on CPU (reference implementation)
+    void execute_cpu();
+
 private:
     std::shared_ptr<ir::Graph> graph_;
     std::shared_ptr<ir::Node> node_;

@@ -1,11 +1,38 @@
 #include "pyflame/nn/loss.hpp"
 #include "pyflame/ir/op_type.hpp"
+#include "pyflame/ir/node.hpp"
+#include "pyflame/ir/graph.hpp"
+#include "pyflame/core/tensor_impl.hpp"
 
 #include <cmath>
 #include <sstream>
 #include <stdexcept>
+#include <algorithm>
 
 namespace pyflame::nn {
+
+// Helper function to clamp tensor values using graph operations
+// clamp(x, min, max) = min(max(x, min_val), max_val)
+static Tensor clamp_tensor(const Tensor& x, float min_val, float max_val) {
+    if (!x.impl()) return x;
+    
+    auto graph = x.graph();
+    auto x_node = x.node();
+    auto min_tensor = Tensor::full(x.shape(), min_val, x.dtype());
+    auto max_tensor = Tensor::full(x.shape(), max_val, x.dtype());
+    
+    // max(x, min_val)
+    auto max_node = graph->create_op(ir::OpType::MAX_BINARY, 
+        {x_node, min_tensor.node()}, 
+        x.node()->output_spec());
+    
+    // min(max(x, min_val), max_val)
+    auto min_node = graph->create_op(ir::OpType::MIN_BINARY,
+        {max_node, max_tensor.node()},
+        x.node()->output_spec());
+    
+    return Tensor::from_impl(TensorImpl::from_node(graph, min_node));
+}
 
 // Helper function to apply reduction
 static Tensor apply_reduction(const Tensor& loss, Reduction reduction) {
@@ -98,10 +125,11 @@ Tensor SmoothL1Loss::forward(const Tensor& input, const Tensor& target) {
     auto graph = input.graph();
     ir::TensorSpec out_spec(input.shape(), input.dtype(), input.layout());
 
+    // Create constant tensor for beta
+    auto beta_tensor = Tensor::full(input.shape(), beta_, input.dtype(), input.layout());
+
     // Condition: |x| < beta
-    auto condition_node = graph->create_op(ir::OpType::LESS,
-        {abs_diff.node()}, out_spec);
-    condition_node->set_attr("value", beta_);
+    auto condition = abs_diff < beta_tensor;
 
     // Quadratic part: 0.5 * x^2 / beta
     auto sq_diff = diff * diff;
@@ -110,12 +138,13 @@ Tensor SmoothL1Loss::forward(const Tensor& input, const Tensor& target) {
     // Linear part: |x| - 0.5 * beta
     auto linear = abs_diff - (0.5f * beta_);
 
-    // Use where to combine
+    // Use where to combine: condition ? quadratic : linear
+    // Create WHERE operation node
     auto where_node = graph->create_op(ir::OpType::WHERE,
-        {condition_node, quadratic.node(), linear.node()}, out_spec);
-
+        {condition.node(), quadratic.node(), linear.node()}, out_spec);
+    
     auto impl = TensorImpl::from_node(graph, where_node);
-    auto loss = Tensor(impl);
+    auto loss = Tensor::from_impl(impl);
 
     return apply_reduction(loss, reduction_);
 }
@@ -160,7 +189,7 @@ Tensor HuberLoss::forward(const Tensor& input, const Tensor& target) {
         {condition_node, quadratic.node(), linear.node()}, out_spec);
 
     auto impl = TensorImpl::from_node(graph, where_node);
-    auto loss = Tensor(impl);
+    auto loss = Tensor::from_impl(impl);
 
     return apply_reduction(loss, reduction_);
 }
@@ -186,7 +215,7 @@ Tensor BCELoss::forward(const Tensor& input, const Tensor& target) {
     // Add small epsilon for numerical stability
     const float eps = 1e-7f;
 
-    auto clamped_input = clamp(input, eps, 1.0f - eps);
+    auto clamped_input = clamp_tensor(input, eps, 1.0f - eps);
 
     auto log_input = log(clamped_input);
     auto log_1_minus_input = log(Tensor::ones(input.shape()) - clamped_input);
@@ -225,7 +254,7 @@ Tensor BCEWithLogitsLoss::forward(const Tensor& input, const Tensor& target) {
     auto zeros = Tensor::zeros(input.shape());
     auto max_x_0_node = graph->create_op(ir::OpType::MAXIMUM,
         {input.node(), zeros.node()}, out_spec);
-    auto max_x_0 = Tensor(TensorImpl::from_node(graph, max_x_0_node));
+    auto max_x_0 = Tensor::from_impl(TensorImpl::from_node(graph, max_x_0_node));
 
     // -x * t
     auto neg_x_t = -(input * target);
@@ -274,7 +303,7 @@ Tensor NLLLoss::forward(const Tensor& input, const Tensor& target) {
     nll_node->set_attr("ignore_index", ignore_index_);
 
     auto impl = TensorImpl::from_node(graph, nll_node);
-    auto loss = Tensor(impl);
+    auto loss = Tensor::from_impl(impl);
 
     return apply_reduction(loss, reduction_);
 }
@@ -322,7 +351,7 @@ Tensor CrossEntropyLoss::forward(const Tensor& input, const Tensor& target) {
     ce_node->set_attr("label_smoothing", label_smoothing_);
 
     auto impl = TensorImpl::from_node(graph, ce_node);
-    auto loss = Tensor(impl);
+    auto loss = Tensor::from_impl(impl);
 
     return apply_reduction(loss, reduction_);
 }
@@ -362,7 +391,7 @@ Tensor KLDivLoss::forward(const Tensor& input, const Tensor& target) {
     } else {
         // Avoid log(0) by clamping
         const float eps = 1e-7f;
-        auto safe_target = clamp(target, eps, 1.0f);
+        auto safe_target = clamp_tensor(target, eps, 1.0f);
         auto log_target_val = log(safe_target);
         loss = target * (log_target_val - input);
     }
@@ -411,7 +440,7 @@ Tensor CosineEmbeddingLoss::forward(const Tensor& input1, const Tensor& input2,
     auto zeros = Tensor::zeros(cos_sim.shape());
     auto max_node = graph->create_op(ir::OpType::MAXIMUM,
         {cos_minus_margin.node(), zeros.node()}, out_spec);
-    auto loss_dissimilar = Tensor(TensorImpl::from_node(graph, max_node));
+    auto loss_dissimilar = Tensor::from_impl(TensorImpl::from_node(graph, max_node));
 
     // Select based on target
     // target = 1 -> use loss_similar
@@ -476,7 +505,7 @@ Tensor TripletMarginLoss::forward(const Tensor& anchor, const Tensor& positive,
     auto zeros = Tensor::zeros(triplet_loss.shape());
     auto max_node = graph->create_op(ir::OpType::MAXIMUM,
         {triplet_loss.node(), zeros.node()}, out_spec);
-    auto loss = Tensor(TensorImpl::from_node(graph, max_node));
+    auto loss = Tensor::from_impl(TensorImpl::from_node(graph, max_node));
 
     return apply_reduction(loss, reduction_);
 }

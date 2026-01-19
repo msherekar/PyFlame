@@ -1,6 +1,9 @@
 #include "pyflame/nn/module.hpp"
+#include "pyflame/ir/node.hpp"
+#include "pyflame/core/tensor_impl.hpp"
 
 #include <sstream>
+#include <cstring>
 
 namespace pyflame::nn {
 
@@ -97,14 +100,60 @@ void Module::load_state_dict(const std::map<std::string, Tensor>& dict) {
         // Check if it's an own parameter
         auto param_it = parameters_.find(key);
         if (param_it != parameters_.end()) {
-            param_it->second = value;
+            // Materialize source tensor
+            Tensor non_const_value = value;  // Make non-const copy
+            non_const_value.eval();  // Ensure source is materialized
+            
+            // Get reference to the parameter tensor
+            Tensor& param = param_it->second;
+            param.eval();  // Ensure destination is materialized
+            
+            // Verify shapes match
+            auto src_shape = non_const_value.shape();
+            auto dst_shape = param.shape();
+            if (src_shape != dst_shape) {
+                throw std::runtime_error("Shape mismatch when loading state dict for " + key);
+            }
+            
+            // Copy data directly into the parameter's underlying buffer
+            const float* src_data = non_const_value.data<float>();
+            float* dst_data = param.data<float>();
+            int64_t numel = param.numel();
+            if (numel > 0 && src_data && dst_data) {
+                size_t bytes = numel * sizeof(float);
+                std::memcpy(dst_data, src_data, bytes);
+                
+                // Also update the node's constant data if it's a constant/parameter node
+                // This ensures that if the node is re-materialized, it uses the new data
+                auto impl = param.impl();
+                if (impl && impl->node() && (impl->node()->is_constant() || impl->node()->is_parameter())) {
+                    std::vector<uint8_t> new_constant_data(bytes);
+                    std::memcpy(new_constant_data.data(), src_data, bytes);
+                    impl->node()->set_constant_data(std::move(new_constant_data));
+                    impl->node()->clear_evaluated();  // Allow re-materialization with new data
+                }
+            }
             continue;
         }
 
         // Check if it's an own buffer
         auto buffer_it = buffers_.find(key);
         if (buffer_it != buffers_.end()) {
-            buffer_it->second = value;
+            // Copy the actual data, not just the reference
+            Tensor non_const_value = value;  // Make non-const copy
+            non_const_value.eval();  // Ensure source is materialized
+            
+            // Get reference to the buffer tensor
+            Tensor& buffer = buffer_it->second;
+            buffer.eval();  // Ensure destination is materialized
+            
+            // Copy data
+            const float* src_data = non_const_value.data<float>();
+            float* dst_data = buffer.data<float>();
+            int64_t numel = buffer.numel();
+            if (numel > 0 && src_data && dst_data) {
+                std::memcpy(dst_data, src_data, numel * sizeof(float));
+            }
             continue;
         }
 
@@ -195,7 +244,9 @@ std::string Module::to_string() const {
 }
 
 Tensor& Module::register_parameter(const std::string& name, Tensor param) {
-    parameters_[name] = std::move(param);
+    // Store the parameter and return a reference to it
+    // This ensures that modules can use the returned reference
+    parameters_[name] = param;  // Copy, not move, to keep param valid
     return parameters_[name];
 }
 
@@ -209,6 +260,12 @@ Tensor& Module::register_buffer(const std::string& name, Tensor buffer) {
 // ============================================================================
 
 Sequential::Sequential(std::initializer_list<std::shared_ptr<Module>> modules) {
+    for (auto& module : modules) {
+        add(module);
+    }
+}
+
+Sequential::Sequential(const std::vector<std::shared_ptr<Module>>& modules) {
     for (auto& module : modules) {
         add(module);
     }
